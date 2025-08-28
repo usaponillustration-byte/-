@@ -1,0 +1,132 @@
+import React, { useEffect, useRef, useState } from "react";
+
+/**
+
+Sticker Cafe Game (React single-file)
+
+・背景：上=壁、中央=メニュー掲示板、下=木目テーブル
+
+・画像アップ → 上部を「店名プレート」、下部を「クリームソーダ」に自動分割
+
+・パレットから配置、配置後はドラッグ/拡大縮小/回転/複製/削除
+
+・自動保存(localStorage)、PNG書き出し */
+
+
+function useLocalStorage(key, initial) { const [value, setValue] = useState(() => { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : initial; } catch { return initial; } }); useEffect(() => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }, [key, value]); return [value, setValue]; }
+
+function dataUrlFromCanvas(canvas) { try { return canvas.toDataURL("image/png"); } catch { return null; } }
+
+async function splitImageIntoHeaderAndDrink(fileOrUrl) { const img = new Image(); img.crossOrigin = "anonymous"; const src = typeof fileOrUrl === "string" ? fileOrUrl : URL.createObjectURL(fileOrUrl); img.src = src; await new Promise((res, rej) => { img.onload = res; img.onerror = rej; }); const W = img.naturalWidth, H = img.naturalHeight; const headerH = Math.round(H * 0.28); // この画像想定：上部が看板 const drinkY = headerH; const drinkH = H - headerH;
+
+// header const ch = document.createElement("canvas"); ch.width = W; ch.height = headerH; ch.getContext("2d").drawImage(img, 0, 0, W, headerH, 0, 0, W, headerH);
+
+// drink（余白を軽くトリム） const padTop = Math.round(drinkH * 0.03); const padSide = Math.round(W * 0.08); const padBottom = Math.round(drinkH * 0.04); const sx = padSide, sy = drinkY + padTop; const sw = Math.max(1, W - padSide * 2); const sh = Math.max(1, drinkH - padTop - padBottom); const cd = document.createElement("canvas"); cd.width = sw; cd.height = sh; cd.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+if (typeof fileOrUrl !== "string") URL.revokeObjectURL(src); return { headerUrl: dataUrlFromCanvas(ch), drinkUrl: dataUrlFromCanvas(cd) }; }
+
+function Toolbar({ onUpload, onClear, onExport, disabled }) { return ( <div className="flex flex-wrap gap-2 items-center"> <label className="cursor-pointer px-3 py-2 rounded-2xl bg-white/90 shadow hover:shadow-md border text-sm"> 画像をアップロード <input type="file" accept="image/*" className="hidden" onChange={onUpload} /> </label> <button className="px-3 py-2 rounded-2xl bg-white/90 shadow hover:shadow-md border text-sm" onClick={onExport}> PNG書き出し </button> <button className="px-3 py-2 rounded-2xl bg-white/90 shadow hover:shadow-md border text-sm disabled:opacity-50" onClick={onClear} disabled={disabled}> ぜんぶ削除 </button> </div> ); }
+
+export default function StickerCafeGame() { const boardRef = useRef(null);
+
+// palette: {name, src} const [palette, setPalette] = useLocalStorage("scg_palette", []); // items on board: {id, src, x, y, scale, rot, z} const [items, setItems] = useLocalStorage("scg_items", []); const [selectedId, setSelectedId] = useState(null); const zCounter = useRef(1);
+
+// 初回に軽いデモ素材 useEffect(() => { if (palette.length === 0) { const demo = document.createElement("canvas"); demo.width = 800; demo.height = 220; const ctx = demo.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0,0,demo.width,demo.height); ctx.strokeStyle = "#4b2e2b"; ctx.lineWidth = 10; ctx.strokeRect(20,20,demo.width-40,demo.height-40); ctx.fillStyle = "#4b2e2b"; ctx.font = "bold 72px serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("らうぃぽん喫茶", demo.width/2, demo.height/2); setPalette([{ name: "デモ店名", src: demo.toDataURL("image/png") }]); } }, []); // eslint-disable-line
+
+const addStickerToBoard = (src, x, y) => { const rect = boardRef.current?.getBoundingClientRect(); const id = crypto.randomUUID(); setItems((prev) => [ ...prev, { id, src, x: (x ?? (rect?.width || 0)/2) - 100, y: (y ?? 140), scale: 1, rot: 0, z: zCounter.current++ }, ]); setSelectedId(id); };
+
+const onUpload = async (e) => { const file = e.target.files?.[0]; if (!file) return; const { headerUrl, drinkUrl } = await splitImageIntoHeaderAndDrink(file); const next = [...palette]; if (headerUrl) next.push({ name: "店名プレート(画像)", src: headerUrl }); if (drinkUrl) next.push({ name: "クリームソーダ(画像)", src: drinkUrl }); setPalette(next); // デモとして自動で1つずつ貼る if (headerUrl) addStickerToBoard(headerUrl, 420, 80); if (drinkUrl) addStickerToBoard(drinkUrl, 280, 320); e.target.value = ""; };
+
+const onClear = () => { setItems([]); setSelectedId(null); };
+
+const onExport = async () => { const node = boardRef.current; if (!node) return; const rect = node.getBoundingClientRect(); // foreignObject を使って DOM を画像化（簡易） const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("xmlns", "http://www.w3.org/2000/svg"); svg.setAttribute("width", String(rect.width)); svg.setAttribute("height", String(rect.height)); const fo = document.createElementNS("http://www.w3.org/2000/svg", "foreignObject"); fo.setAttribute("width", "100%"); fo.setAttribute("height", "100%"); const clone = node.cloneNode(true); clone.querySelectorAll('[data-ui="controls"]').forEach((el) => el.remove()); fo.appendChild(clone); svg.appendChild(fo); const svgData = new XMLSerializer().serializeToString(svg); const img = new Image(); img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgData); await new Promise((r) => (img.onload = () => r())); const c = document.createElement("canvas"); c.width = rect.width; c.height = rect.height; const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0); const url = c.toDataURL("image/png"); const a = document.createElement("a"); a.href = url; a.download = "sticker-cafe.png"; a.click(); };
+
+const beginDrag = (id, e) => { e.stopPropagation(); setSelectedId(id); const idx = items.findIndex((it) => it.id === id); if (idx === -1) return; const startX = e.clientX, startY = e.clientY; const start = items[idx]; const move = (ev) => { const dx = ev.clientX - startX, dy = ev.clientY - startY; setItems((prev) => prev.map((it) => it.id === id ? { ...it, x: start.x + dx, y: start.y + dy, z: zCounter.current++ } : it)); }; const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); }; window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); };
+
+const changeScale = (k) => { if (!selectedId) return; setItems((p)=>p.map(i=>i.id===selectedId?{...i, scale: Math.max(0.2, Math.min(4, +(i.scale*k).toFixed(3)))}:i)); }; const rotate = (deg) => { if (!selectedId) return; setItems((p)=>p.map(i=>i.id===selectedId?{...i, rot:i.rot+deg}:i)); }; const duplicate = () => { if (!selectedId) return; const src = items.find(i=>i.id===selectedId)?.src; if (src) addStickerToBoard(src); }; const remove = () => { if (!selectedId) return; setItems((p)=>p.filter(i=>i.id!==selectedId)); setSelectedId(null); };
+
+const selected = items.find((i) => i.id === selectedId);
+
+return ( <div className="w-full min-h-screen bg-neutral-100 p-4"> <div className="max-w-5xl mx-auto space-y-3"> <h1 className="text-2xl font-bold">喫茶ステッカー（Sticker Cafe Game）</h1> <p className="text-sm text-neutral-600">あなたの画像をアップすると、<b>上部は店名プレート</b>、<b>下部はクリームソーダ</b>として自動でパレットに追加されます。パレットからクリックで配置、配置後はドラッグで移動できます。</p> <Toolbar onUpload={onUpload} onClear={onClear} onExport={onExport} disabled={items.length===0} />
+
+{/* 作業ボード */}
+    <div ref={boardRef} className="relative w-full aspect-[16/10] rounded-3xl overflow-hidden shadow-xl select-none">
+      {/* 背景（壁） */}
+      <div className="absolute inset-0 bg-gradient-to-b from-amber-50 to-amber-100" />
+
+      {/* メニュー掲示板（壁の中央）*/}
+      <div className="absolute left-1/2 -translate-x-1/2 top-6 w-[70%] h-40 bg-amber-50 border-8 border-stone-700 rounded-2xl flex items-center justify-center">
+        <span className="text-stone-700/70">店名プレートをここに置くとそれっぽいよ</span>
+      </div>
+
+      {/* テーブル（下部） */}
+      <div className="absolute left-0 right-0 bottom-0 h-[38%] bg-[url('data:image/svg+xml;utf8,\
+        %3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22800%22 height=%22400%22%3E\
+        %3Cdefs%3E%3ClinearGradient id=%22g%22 x1=%220%22 y1=%220%22 x2=%220%22 y2=%221%22%3E\
+        %3Cstop offset=%220%25%22 stop-color=%22%23b08968%22/%3E%3Cstop offset=%22100%25%22 stop-color=%22%238d6e63%22/%3E\
+        %3C/linearGradient%3E%3C/defs%3E\
+        %3Crect width=%22800%22 height=%22400%22 fill=%22url(#g)%22/%3E\
+        %3C/svg%3E')] bg-cover shadow-inner" />
+
+      {/* ステッカー配置層 */}
+      {items.sort((a,b)=>a.z-b.z).map(({ id, src, x, y, scale, rot }) => (
+        <img
+          key={id}
+          src={src}
+          alt="sticker"
+          className="absolute cursor-grab"
+          style={{ left: x, top: y, transform: `translateZ(0) scale(${scale}) rotate(${rot}deg)` }}
+          draggable={false}
+          onMouseDown={(e) => beginDrag(id, e)}
+          onClick={(e) => { e.stopPropagation(); setSelectedId(id); }}
+        />
+      ))}
+
+      {/* 選択中の操作UI */}
+      {selected && (
+        <div data-ui="controls" className="absolute z-[999] left-2 top-2 flex gap-2 bg-white/90 backdrop-blur px-2 py-1 rounded-2xl shadow">
+          <button className="px-2" title="大きく" onClick={()=>changeScale(1.1)}>＋</button>
+          <button className="px-2" title="小さく" onClick={()=>changeScale(0.9)}>－</button>
+          <button className="px-2" title="左回転" onClick={()=>rotate(-10)}>↺</button>
+          <button className="px-2" title="右回転" onClick={()=>rotate(10)}>↻</button>
+          <button className="px-2" title="複製" onClick={duplicate}>⎘</button>
+          <button className="px-2 text-red-600" title="削除" onClick={remove}>削除</button>
+        </div>
+      )}
+
+      {/* 背景クリックで選択解除 */}
+      <div className="absolute inset-0" onMouseDown={()=>setSelectedId(null)} />
+    </div>
+
+    {/* パレット */}
+    <div className="mt-3">
+      <h2 className="font-semibold mb-2">パレット</h2>
+      {palette.length === 0 ? (
+        <p className="text-sm text-neutral-500">画像をアップロードするとここに追加されます。</p>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
+          {palette.map((p, i) => (
+            <button key={i} onClick={() => addStickerToBoard(p.src)} className="group border rounded-xl bg-white overflow-hidden shadow hover:shadow-md">
+              <img src={p.src} alt={p.name} className="w-full h-28 object-contain bg-white" />
+              <div className="text-xs p-1 text-left text-neutral-600 group-hover:text-neutral-800">{p.name}</div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+
+    {/* ヘルプ */}
+    <details className="mt-2 text-sm text-neutral-600">
+      <summary className="cursor-pointer">使い方ヘルプ</summary>
+      <ul className="list-disc ml-6 space-y-1 mt-2">
+        <li>上の「画像をアップロード」で、今回のイラストを選ぶと自動で <b>店名プレート</b> と <b>クリームソーダ</b> に分割されます。</li>
+        <li>パレットのサムネイルをクリックするとボードに配置されます。配置後はドラッグで移動。</li>
+        <li>選択中は左上に操作バーが出ます（拡大・縮小・回転・複製・削除）。</li>
+        <li>進捗は自動保存されます。PNG書き出しで画像として保存できます。</li>
+      </ul>
+    </details>
+  </div>
+</div>
+
+); }
+
